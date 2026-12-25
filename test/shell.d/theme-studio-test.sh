@@ -60,11 +60,24 @@ SET
 printf '#!/bin/bash\nln -sfn "$1" "$HOME/.local/state/omarchy/current/background"\n' >"$test_tmp/omarchy/bin/omarchy-theme-bg-set"
 chmod +x "$test_tmp"/omarchy/bin/omarchy-{theme-set,theme-bg-set,shell}
 
+# Let one wallpaper hit the measurement deadline without waiting 30 seconds.
+cat >"$test_tmp/sitecustomize.py" <<'PY'
+import subprocess
+
+run = subprocess.run
+def slow_wallpaper(cmd, **kwargs):
+  if cmd[0] == "magick" and "2-delayed.webp" in cmd[1]:
+    raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+  return run(cmd, **kwargs)
+
+subprocess.run = slow_wallpaper
+PY
+
 # Only the user's own themes are offered, changes by hand and by the agent land
 # in the theme's files and undo, and nothing is applied along the way.
 HOME="$test_tmp/home" XDG_CONFIG_HOME="" XDG_CACHE_HOME="" XDG_STATE_HOME="$test_tmp/home/.local/state" \
   XDG_RUNTIME_DIR="$test_tmp/run" OMARCHY_PATH="$test_tmp/omarchy" PATH="$test_tmp/bin:$PATH" \
-  node --input-type=module - "$ROOT" "$themes" "$candidates" <<'NODE'
+  PYTHONPATH="$test_tmp" node --input-type=module - "$ROOT" "$themes" "$candidates" <<'NODE'
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -200,8 +213,11 @@ try {
   assert.deepEqual(drawn.wallpapers.map(i => i.name), ['1-waves.webp', '2-sea.mp4']);
   assert.equal((await request('GET', '/wallpaper?theme=my_theme.v2&name=1-waves.webp&picked=1&thumb=1')).status, 200);
   assert.equal((await request('GET', '/wallpaper?theme=my_theme.v2&name=2-sea.mp4&picked=1&thumb=1')).status, 404);
+  fs.copyFileSync(path.join(legacy, 'backgrounds/1-waves.webp'), path.join(legacy, 'backgrounds/2-delayed.webp'));
   const { problems } = (await request('POST', '/api/theme/check', { theme: 'my_theme.v2' })).json();
   assert.ok(!problems.some(p => p.includes('1-waves.webp is bright')), 'only the first frame of an animation is measured');
+  assert.ok(problems.includes('measuring backgrounds/2-delayed.webp timed out after 30 seconds'), problems);
+  assert.ok(problems.includes("backgrounds/2-sea.mp4 can't be read as an image"), problems);
   fs.rmSync(legacy, { recursive: true });
 
   await request('POST', '/api/vibe', { theme: 'tea-house', prompt: 'calmer', agent: 'claude' });
